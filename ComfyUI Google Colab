@@ -1,0 +1,336 @@
+# -*- coding: utf-8 -*-
+"""Установка ComfyUI с поддержкой Qwen3 TTS (flybirdxx/ComfyUI-Qwen-TTS) в Google Colab"""
+
+import os
+import sys
+import time
+import subprocess
+import requests
+import json
+import re
+import threading
+from pathlib import Path
+
+# ------------------------------
+# 1. Установка системных зависимостей
+# ------------------------------
+print("=" * 60)
+print("1. Установка системных пакетов")
+print("=" * 60)
+
+!apt-get update -qq
+!apt-get install -y -qq git wget unzip
+!apt-get install -y -qq nodejs npm
+
+!git --version
+!node -v
+!npm -v
+
+# ------------------------------
+# 2. Установка Python-библиотек
+# ------------------------------
+print("\n" + "=" * 60)
+print("2. Установка Python-пакетов")
+print("=" * 60)
+
+!pip install -q torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+!pip install -q requests pillow numpy tqdm
+!pip install -q pyngrok
+
+# ------------------------------
+# 3. Клонирование и установка ComfyUI
+# ------------------------------
+print("\n" + "=" * 60)
+print("3. Установка ComfyUI")
+print("=" * 60)
+
+COMFYUI_DIR = "/content/ComfyUI"
+COMFYUI_REPO = "https://github.com/comfyanonymous/ComfyUI.git"
+
+if not os.path.exists(COMFYUI_DIR):
+    !git clone {COMFYUI_REPO} {COMFYUI_DIR}
+else:
+    print("ComfyUI уже существует, пропускаем клонирование.")
+
+os.chdir(COMFYUI_DIR)
+!pip install -q -r requirements.txt
+
+# ------------------------------
+# 4. Установка ComfyUI-Manager
+# ------------------------------
+print("\n" + "=" * 60)
+print("4. Установка ComfyUI-Manager")
+print("=" * 60)
+
+CUSTOM_NODES_DIR = os.path.join(COMFYUI_DIR, "custom_nodes")
+os.makedirs(CUSTOM_NODES_DIR, exist_ok=True)
+
+MANAGER_DIR = os.path.join(CUSTOM_NODES_DIR, "ComfyUI-Manager")
+if not os.path.exists(MANAGER_DIR):
+    !git clone https://github.com/ltdrdata/ComfyUI-Manager.git {MANAGER_DIR}
+    if os.path.exists(os.path.join(MANAGER_DIR, "requirements.txt")):
+        !pip install -q -r {os.path.join(MANAGER_DIR, "requirements.txt")}
+else:
+    print("ComfyUI-Manager уже установлен.")
+
+# ------------------------------
+# 5. Установка Qwen3 TTS custom node из указанного репозитория
+# ------------------------------
+print("\n" + "=" * 60)
+print("5. Установка Qwen3 TTS custom node (flybirdxx/ComfyUI-Qwen-TTS)")
+print("=" * 60)
+
+QWEN_TTS_REPO = "https://github.com/flybirdxx/ComfyUI-Qwen-TTS.git"
+QWEN_TTS_DIR = os.path.join(CUSTOM_NODES_DIR, "ComfyUI-Qwen-TTS")
+
+if not os.path.exists(QWEN_TTS_DIR):
+    !git clone {QWEN_TTS_REPO} {QWEN_TTS_DIR}
+    print(f"✅ Репозиторий склонирован в {QWEN_TTS_DIR}")
+else:
+    print("Репозиторий уже существует, выполняем git pull для обновления.")
+    os.chdir(QWEN_TTS_DIR)
+    !git pull
+    os.chdir(COMFYUI_DIR)
+
+req_file = os.path.join(QWEN_TTS_DIR, "requirements.txt")
+if os.path.exists(req_file):
+    !pip install -q -r {req_file}
+    print("✅ Зависимости custom node установлены.")
+else:
+    print("⚠️ Файл requirements.txt не найден, возможно, все зависимости уже установлены.")
+
+# ------------------------------
+# 6. Обновление ComfyUI до последней стабильной версии
+# ------------------------------
+print("\n" + "=" * 60)
+print("6. Обновление ComfyUI до последней версии")
+print("=" * 60)
+
+os.chdir(COMFYUI_DIR)
+!git pull
+!pip install -q -r requirements.txt
+print("✅ ComfyUI обновлён до последней версии.")
+
+# ------------------------------
+# 7. Проверка и исправление ошибок (тестовый запуск)
+# ------------------------------
+print("\n" + "=" * 60)
+print("7. Тестовый запуск ComfyUI для проверки custom nodes")
+print("=" * 60)
+
+def test_comfyui():
+    import subprocess
+    import time
+
+    cmd = [sys.executable, "main.py", "--cpu", "--disable-auto-launch"]
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=COMFYUI_DIR)
+
+    time.sleep(20)
+
+    if process.poll() is not None:
+        stdout, stderr = process.communicate()
+        print("❌ Тестовый запуск завершился с ошибкой:")
+        print(stderr)
+        return False
+    else:
+        print("✅ Тестовый запуск прошёл успешно (сервер работает).")
+        process.terminate()
+        process.wait()
+        return True
+
+os.chdir(COMFYUI_DIR)
+if not test_comfyui():
+    print("\n⚠️  Тест не пройден. Пытаемся исправить...")
+    for node in os.listdir(CUSTOM_NODES_DIR):
+        node_path = os.path.join(CUSTOM_NODES_DIR, node)
+        req_file = os.path.join(node_path, "requirements.txt")
+        if os.path.exists(req_file):
+            print(f"Переустанавливаем зависимости для {node}...")
+            !pip install -q -r {req_file}
+    if not test_comfyui():
+        print("❌ Исправить не удалось. Возможно, потребуется ручная настройка.")
+    else:
+        print("✅ После исправлений тест пройден.")
+else:
+    print("✅ Тест пройден успешно.")
+
+# ------------------------------
+# 8. Запуск ComfyUI с публичным доступом
+# ------------------------------
+print("\n" + "=" * 60)
+print("8. Запуск ComfyUI и создание публичного туннеля")
+print("=" * 60)
+
+port = 8188
+
+# Функция для запуска ComfyUI в фоне
+def start_comfyui():
+    cmd = f"cd {COMFYUI_DIR} && python main.py --listen 0.0.0.0 --port {port} > comfyui.log 2>&1"
+    os.system(f"{cmd} &")
+    print(f"ComfyUI запущен на порту {port}")
+
+start_comfyui()
+time.sleep(5)  # Даём время на инициализацию
+
+# ----------------------------------------
+# Вариант 1: Встроенный прокси Colab (самый простой, без пароля)
+# ----------------------------------------
+def get_colab_proxy_url():
+    """Возвращает URL для доступа через встроенный прокси Colab."""
+    try:
+        # Получаем идентификатор сессии из переменных окружения
+        session_id = os.environ.get('COLAB_REPLICA_TOKEN', '').split('-')[0]
+        if session_id:
+            return f"https://{session_id}-{port}.colab.googleusercontent.com/"
+    except:
+        pass
+    return None
+
+colab_url = get_colab_proxy_url()
+if colab_url:
+    print(f"\n🔗 Встроенный прокси Colab (скорее всего будет работать без пароля): {colab_url}")
+
+# ----------------------------------------
+# Вариант 2: Ngrok (требуется токен, можно ввести сейчас)
+# ----------------------------------------
+def start_ngrok(port):
+    try:
+        from pyngrok import ngrok, conf
+        ngrok_token = os.environ.get("NGROK_AUTH_TOKEN")
+        if not ngrok_token:
+            print("\n🔑 Для использования ngrok требуется токен аутентификации.")
+            print("Получите бесплатный токен на https://dashboard.ngrok.com/get-started/your-authtoken")
+            ngrok_token = input("Вставьте ваш токен ngrok (или оставьте пустым для пропуска): ").strip()
+            if ngrok_token:
+                os.environ["NGROK_AUTH_TOKEN"] = ngrok_token
+            else:
+                print("Пропускаем ngrok.")
+                return None
+        ngrok.set_auth_token(ngrok_token)
+        public_url = ngrok.connect(port, "http")
+        return public_url
+    except Exception as e:
+        print(f"Не удалось запустить ngrok: {e}")
+        return None
+
+# ----------------------------------------
+# Вариант 3: LocalTunnel (не требует токена, но может показывать предупреждение)
+# ----------------------------------------
+def start_localtunnel(port):
+    try:
+        !npm install -g localtunnel
+        # Запускаем localtunnel и захватываем вывод
+        import subprocess, threading, time
+        process = subprocess.Popen(
+            ["npx", "localtunnel", "--port", str(port)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1
+        )
+        url_pattern = re.compile(r"your url is: (https://[^\s]+)")
+        url = None
+        def read_stdout():
+            nonlocal url
+            for line in process.stdout:
+                print("lt output:", line.strip())
+                match = url_pattern.search(line)
+                if match:
+                    url = match.group(1)
+                    break
+        thread = threading.Thread(target=read_stdout)
+        thread.daemon = True
+        thread.start()
+        thread.join(timeout=30)
+        if url:
+            return url
+        else:
+            # Если не получили URL, читаем stderr
+            stderr = process.stderr.read()
+            print("stderr:", stderr)
+            return None
+    except Exception as e:
+        print(f"Ошибка localtunnel: {e}")
+        return None
+
+# ----------------------------------------
+# Вариант 4: Cloudflare Tunnel (стабильный, без пароля)
+# ----------------------------------------
+def start_cloudflared(port):
+    try:
+        # Скачиваем cloudflared
+        !wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /content/cloudflared
+        !chmod +x /content/cloudflared
+
+        # Запускаем туннель
+        process = subprocess.Popen(
+            ["/content/cloudflared", "tunnel", "--url", f"http://localhost:{port}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1
+        )
+        url_pattern = re.compile(r"https://[a-zA-Z0-9\-]+\.trycloudflare\.com")
+        url = None
+        def read_stderr():
+            nonlocal url
+            for line in process.stderr:
+                print("cloudflared stderr:", line.strip())
+                match = url_pattern.search(line)
+                if match:
+                    url = match.group(0)
+                    break
+        thread = threading.Thread(target=read_stderr)
+        thread.daemon = True
+        thread.start()
+        thread.join(timeout=30)
+        if url:
+            return url
+        else:
+            print("Не удалось получить URL от cloudflared.")
+            return None
+    except Exception as e:
+        print(f"Ошибка cloudflared: {e}")
+        return None
+
+# ----------------------------------------
+# Запуск туннелей по очереди
+# ----------------------------------------
+tunnel_url = None
+
+# Сначала пробуем ngrok (с вводом токена)
+print("\n--- Попытка 1: Ngrok ---")
+tunnel_url = start_ngrok(port)
+if tunnel_url:
+    print(f"\n✅ Ngrok туннель: {tunnel_url}")
+
+if not tunnel_url:
+    print("\n--- Попытка 2: LocalTunnel ---")
+    tunnel_url = start_localtunnel(port)
+    if tunnel_url:
+        print(f"\n✅ LocalTunnel: {tunnel_url}")
+        print("⚠️  При первом переходе может появиться страница с предупреждением.")
+        print("   Нажмите кнопку 'Click to proceed' или 'Visit Site' для доступа.")
+
+if not tunnel_url:
+    print("\n--- Попытка 3: Cloudflare Tunnel ---")
+    tunnel_url = start_cloudflared(port)
+    if tunnel_url:
+        print(f"\n✅ Cloudflare Tunnel: {tunnel_url}")
+
+# Итоговый вывод
+print("\n" + "=" * 60)
+if tunnel_url:
+    print(f"✅ ComfyUI доступен по адресу: {tunnel_url}")
+else:
+    print("❌ Не удалось создать публичный туннель.")
+    print("Попробуйте использовать встроенный прокси Colab (если он не сработал автоматически):")
+    if colab_url:
+        print(f"🔗 {colab_url}")
+    else:
+        print("Не удалось определить прокси Colab. Возможно, нужно открыть порт вручную.")
+print("=" * 60)
+
+# Показываем последние строки лога для информации
+print("\nПоследние строки лога ComfyUI:")
+!tail -20 /content/ComfyUI/comfyui.log
